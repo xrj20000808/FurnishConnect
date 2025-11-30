@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>家具拼接交互 Demo</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Microsoft YaHei', sans-serif; }
+        #canvas-container { width: 100vw; height: 100vh; background-color: #f0f0f0; }
+        
+        /* UI 面板样式 */
+        #ui-panel {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            width: 240px;
+            background: rgba(255, 255, 255, 0.9);
+            padding: 15px;
+            border-radius: 8px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+            pointer-events: auto;
+        }
+        
+        h3 { margin-top: 0; color: #333; font-size: 16px; border-bottom: 1px solid #ddd; padding-bottom: 8px; }
+        
+        .model-btn {
+            display: block;
+            width: 100%;
+            padding: 10px;
+            margin-bottom: 8px;
+            background: #fff;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            cursor: pointer;
+            text-align: left;
+            transition: all 0.2s;
+        }
+        
+        .model-btn:hover { background: #e6f7ff; border-color: #1890ff; }
+        .model-btn.active { background: #1890ff; color: white; border-color: #1890ff; }
+        
+        .instruction { font-size: 12px; color: #666; margin-top: 10px; line-height: 1.5; }
+        
+        #loading {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: rgba(0,0,0,0.7); color: white; padding: 20px; border-radius: 8px;
+            display: none;
+        }
+    </style>
+    
+    <!-- 引入 Three.js 和相关库 (使用 ES Modules) -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="canvas-container"></div>
+    
+    <div id="ui-panel">
+        <h3>家具模型库</h3>
+        <div id="model-list">
+            <!-- 按钮将通过 JS 动态生成 -->
+            <div style="text-align:center; color:#999;">正在加载配置...</div>
+        </div>
+        
+        <div class="instruction">
+            <strong>操作说明：</strong><br>
+            1. 选中模型<br>
+            2. 场景为空时点击任意处放置<br>
+            3. 点击红色圆球进行拼接<br>
+            4. 右键点击模型删除<br>
+            5. 左键拖拽旋转视角
+        </div>
+    </div>
+
+    <div id="loading">加载中...</div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+        // --- 全局变量 ---
+        let scene, camera, renderer, controls;
+        let raycaster, mouse;
+        let modelsConfig = []; // 存储 JSON 配置
+        let selectedModelConfig = null; // 当前选中的 UI 模型配置
+        let placedModels = []; // 场景中已放置的模型
+        
+// --- 修改这两行代码 ---
+
+        // 这里的 ".." 代表向上一级目录（回到根目录）
+        const CONFIG_PATH = '../1-Config/model_snap_point.json';
+        const MODEL_BASE_PATH = '../2-Models/';
+
+        // 初始化系统
+        init();
+        loadConfiguration();
+
+        function init() {
+            // 1. 场景设置
+            const container = document.getElementById('canvas-container');
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0xf0f0f0);
+            
+            // 添加网格辅助 (地面)
+            const gridHelper = new THREE.GridHelper(20, 20, 0x888888, 0xcccccc);
+            scene.add(gridHelper);
+            
+            // 添加坐标轴辅助
+            const axesHelper = new THREE.AxesHelper(2);
+            scene.add(axesHelper);
+
+            // 2. 相机设置
+            camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.set(5, 5, 5);
+
+            // 3. 渲染器设置
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            container.appendChild(renderer.domElement);
+
+            // 4. 灯光设置
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+            scene.add(ambientLight);
+
+            const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+            dirLight.position.set(5, 10, 7);
+            dirLight.castShadow = true;
+            scene.add(dirLight);
+
+            // 5. 控制器
+            controls = new OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+
+            // 6. 交互工具
+            raycaster = new THREE.Raycaster();
+            mouse = new THREE.Vector2();
+
+            // 事件监听
+            window.addEventListener('resize', onWindowResize);
+            renderer.domElement.addEventListener('pointerup', onPointerUp); // 使用 pointerup 处理点击
+            renderer.domElement.addEventListener('contextmenu', onRightClick); // 右键删除
+
+            // --- 新增：按下 ESC 键取消选择 ---
+            window.addEventListener('keydown', (event) => {
+                if (event.key === 'Escape') {
+                    // 清空数据
+                    selectedModelConfig = null;
+                    // 移除 UI 高亮
+                    document.querySelectorAll('.model-btn').forEach(b => b.classList.remove('active'));
+                    updateSceneSnapPointsState(); // <--- 触发更新
+                }
+            });
+        }
+
+        // --- 数据加载 ---
+
+        async function loadConfiguration() {
+            try {
+                const response = await fetch(CONFIG_PATH);
+                if (!response.ok) throw new Error('无法加载配置文件');
+                const data = await response.json();
+                modelsConfig = data.models;
+                generateUI();
+            } catch (error) {
+                console.error(error);
+                document.getElementById('model-list').innerHTML = 
+                    `<div style="color:red;">加载配置失败<br>请检查文件路径或 CORS 设置</div>`;
+            }
+        }
+
+        // --- UI 生成 ---
+
+        function generateUI() {
+            const list = document.getElementById('model-list');
+            list.innerHTML = '';
+
+            modelsConfig.forEach((config, index) => {
+                const btn = document.createElement('div');
+                btn.className = 'model-btn';
+                btn.textContent = config.name || config.model;
+                btn.onclick = () => selectModel(index, btn);
+                list.appendChild(btn);
+            });
+        }
+
+        function selectModel(index, btnElement) {
+            // 情况1：点击的是当前已经选中的按钮 -> 执行“取消选择”
+            if (selectedModelConfig === modelsConfig[index]) {
+                console.log("取消选择模型");
+                
+                selectedModelConfig = null; // 1. 清空选中数据
+                btnElement.classList.remove('active'); // 2. 移除按钮高亮
+                
+                // 3. <--- 关键点：取消选择后，必须立刻强制更新场景，隐藏红点
+                updateSceneSnapPointsState(); 
+                
+                return; // 结束函数
+            }
+
+            // 情况2：点击的是新的按钮 -> 执行“选中新模型”
+            console.log("选中新模型:", modelsConfig[index].name);
+            
+            selectedModelConfig = modelsConfig[index];
+            
+            // UI 更新
+            document.querySelectorAll('.model-btn').forEach(b => b.classList.remove('active'));
+            btnElement.classList.add('active');
+            
+            // <--- 关键点：选中后，显示匹配的红点
+            updateSceneSnapPointsState(); 
+        }
+
+        // --- 新增：核心筛选逻辑 ---
+        function updateSceneSnapPointsState() {
+            // 1. 获取场景里所有的拼接点
+            const allScenePoints = [];
+            placedModels.forEach(model => {
+                model.traverse(child => {
+                    // 只收集没有被占用的点
+                    if (child.userData.isSnapPoint && !child.userData.isConnected) {
+                        allScenePoints.push(child);
+                    }
+                });
+            });
+
+            // 2. <--- 核心修复：如果没有选中任何模型，强制隐藏所有点
+            if (!selectedModelConfig) {
+                console.log("当前无选中模型，隐藏所有红点");
+                allScenePoints.forEach(p => p.visible = false);
+                return; // 直接结束，不执行后面的逻辑
+            }
+
+            // 3. 如果有选中模型，筛选出匹配的点进行显示
+            const newModelPointIds = selectedModelConfig.snapPoints.map(p => p.id);
+
+            allScenePoints.forEach(scenePoint => {
+                const targetId = scenePoint.userData.connected;
+                
+                // 只有ID匹配的才显示，其他的隐藏
+                if (newModelPointIds.includes(targetId)) {
+                    scenePoint.visible = true;
+                } else {
+                    scenePoint.visible = false;
+                }
+            });
+        }
+
+        // --- 核心交互逻辑 ---
+
+        function onPointerUp(event) {
+            // 只处理左键 (button 0)
+            if (event.button !== 0) return;
+            
+            // 简单的防拖拽判断：如果鼠标移动了，就不算点击
+            // (这里简化处理，直接基于 OrbitControls 的状态，通常需要记录 down/up 位置)
+            
+            if (!selectedModelConfig) return;
+
+            updateRaycaster(event);
+
+            // 1. 场景为空时的逻辑
+            if (placedModels.length === 0) {
+                // 如果点到了网格或什么都没点到，放置在原点
+                const intersects = raycaster.intersectObjects(scene.children);
+                // 简单起见，只要场景没家具，就放在 (0,0,0)
+                placeModelToScene(null, null);
+                return;
+            }
+
+            // 2. 场景不为空，检测拼接点
+            // 获取场景中所有的拼接点 (红色球体)
+            const snapSpheres = [];
+            placedModels.forEach(model => {
+                model.traverse(child => {
+                    if (child.userData.isSnapPoint && child.visible) {
+                        snapSpheres.push(child);
+                    }
+                });
+            });
+
+            const intersects = raycaster.intersectObjects(snapSpheres, false);
+
+            if (intersects.length > 0) {
+                const targetSnapPoint = intersects[0].object;
+                placeModelToScene(targetSnapPoint, intersects[0].object.parent);
+            }
+        }
+
+        function onRightClick(event) {
+            event.preventDefault(); 
+            
+            // 1. 如果当前处于选中状态，优先取消选择，而不是删除
+            if (selectedModelConfig) {
+                selectedModelConfig = null;
+                document.querySelectorAll('.model-btn').forEach(b => b.classList.remove('active'));
+                updateSceneSnapPointsState(); // <--- 隐藏红点
+                return;
+            }
+
+            // 2. 如果没选中模型，才执行原本的删除逻辑
+            updateRaycaster(event);
+            const intersects = raycaster.intersectObjects(placedModels, true);
+            
+            if (intersects.length > 0) {
+                let target = intersects[0].object;
+                while(target.parent && target.parent !== scene) {
+                    target = target.parent;
+                }
+                if (placedModels.includes(target)) {
+                    removeModel(target);
+                }
+            }
+        }
+
+        function updateRaycaster(event) {
+            const rect = renderer.domElement.getBoundingClientRect();
+            mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+            mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+            raycaster.setFromCamera(mouse, camera);
+        }
+
+        // --- 模型操作逻辑 ---
+
+        async function placeModelToScene(targetSnapPointMesh, targetModelRoot) {
+            if (!selectedModelConfig) return;
+
+            showLoading(true);
+
+            const loader = new GLTFLoader();
+            const url = MODEL_BASE_PATH + selectedModelConfig.model;
+
+            try {
+                const gltf = await loader.loadAsync(url);
+                const model = gltf.scene;
+
+                // 1. 初始化模型数据
+                model.userData.config = selectedModelConfig; // 保存配置供后续使用
+                model.userData.isFurniture = true;
+
+                // 2. 生成该模型的所有拼接点
+                const newModelSnapPoints = createSnapPointsForModel(model, selectedModelConfig.snapPoints);
+
+                // 3. 计算位置
+                if (targetSnapPointMesh === null) {
+                    // 场景第一个模型，放在原点
+                    model.position.set(0, 0, 0);
+                    model.rotation.set(0, 0, 0); // 默认旋转
+                } else {
+                    // 拼接逻辑
+                    // A. 获取目标点的信息
+                    const targetPointData = targetSnapPointMesh.userData;
+                    const requiredConnectId = targetPointData.connected; // 目标点想连接谁？
+
+                    // B. 在新模型中找到匹配的点
+                    // 规则：新模型的点 ID 必须等于目标点的 connected 字段
+                    const matchingPointMesh = newModelSnapPoints.find(p => p.userData.id === requiredConnectId);
+
+                    if (!matchingPointMesh) {
+                        alert(`无法拼接：新模型 "${selectedModelConfig.name}" 没有 ID 为 "${requiredConnectId}" 的拼接点。`);
+                        showLoading(false);
+                        return; // 退出，不添加模型
+                    }
+
+                    // C. 核心算法：位姿对齐
+                    // 我们需要移动整个 newModel，使得 matchingPointMesh 的世界坐标与 targetSnapPointMesh 的世界坐标重合
+                    
+                    // 确保矩阵更新
+                    model.updateMatrixWorld(true);
+                    targetSnapPointMesh.updateMatrixWorld(true);
+
+                    // 获取目标点的世界位置
+                    const targetPosWorld = new THREE.Vector3();
+                    targetSnapPointMesh.getWorldPosition(targetPosWorld);
+
+                    // 获取新模型匹配点的局部位置 (相对于 newModel 原点)
+                    const myPointLocalPos = matchingPointMesh.position.clone(); 
+                    // 如果拼接点有旋转偏移，也需要处理，这里简化版本假设拼接点主要处理位置
+                    // 进阶：如果需要旋转对齐，需在此处旋转 newModel
+
+                    // 设置新模型位置 = 目标世界坐标 - 自身点的局部坐标
+                    // 注意：这假设新模型没有旋转。如果有旋转，需先旋转再减去旋转后的局部向量
+                    model.position.copy(targetPosWorld).sub(myPointLocalPos);
+
+                    // D. 隐藏已使用的拼接点
+                    targetSnapPointMesh.visible = false; // 隐藏旧模型的点
+                    matchingPointMesh.visible = false;   // 隐藏新模型的点
+                    
+                    // 记录连接关系 (可选，用于后续逻辑)
+                    targetSnapPointMesh.userData.isConnected = true;
+                    matchingPointMesh.userData.isConnected = true;
+                }
+
+                // 4. 添加到场景
+                scene.add(model);
+                placedModels.push(model);
+
+                // --- 新增：这里插入自动检测逻辑 ---
+                autoConnectOverlappingPoints(model);
+
+                // 放置完成后，重新计算一下可见性（因为新放的模型也有点，或者旧点被占用了）
+                updateSceneSnapPointsState();
+
+            } catch (err) {
+                console.error("加载模型失败:", err);
+                alert("加载模型失败，请检查控制台");
+            } finally {
+                showLoading(false);
+            }
+        }
+
+        function createSnapPointsForModel(modelMesh, snapPointsConfig) {
+            const createdPoints = [];
+            if (!snapPointsConfig) return createdPoints;
+
+            // 优化外观：更通透的红色，更平滑的球体
+            const sphereGeo = new THREE.SphereGeometry(0.05, 32, 32);
+            const sphereMat = new THREE.MeshBasicMaterial({ 
+                color: 0xff3333,      // 稍微亮一点的红色
+                transparent: true, 
+                opacity: 0.5,         // 降低不透明度
+                depthTest: false      // (可选) 让它总是显示在模型前面，不会被模型挡住
+            });
+
+            snapPointsConfig.forEach(pt => {
+                const snapMesh = new THREE.Mesh(sphereGeo, sphereMat);
+                
+                // 坐标转换 [x, y, z] -> [x, z, y]
+                snapMesh.position.set(pt.position[0], pt.position[2], pt.position[1]);
+                
+                snapMesh.userData = {
+                    isSnapPoint: true,
+                    id: pt.id,
+                    connected: pt.connected,
+                    isConnected: false
+                };
+
+                // --- 关键修改：默认全部隐藏 ---
+                snapMesh.visible = false; 
+
+                modelMesh.add(snapMesh);
+                createdPoints.push(snapMesh);
+            });
+
+            return createdPoints;
+        }
+
+        // --- 新增：自动检测并连接重合的点 ---
+        function autoConnectOverlappingPoints(newModel) {
+            // 1. 获取新模型身上的所有拼接点
+            const newModelPoints = [];
+            newModel.traverse(c => {
+                if (c.userData.isSnapPoint) newModelPoints.push(c);
+            });
+
+            // 2. 获取场景中其他所有模型未连接的拼接点
+            const otherPoints = [];
+            placedModels.forEach(m => {
+                if (m === newModel) return; // 跳过自己
+                m.traverse(c => {
+                    if (c.userData.isSnapPoint && !c.userData.isConnected) {
+                        otherPoints.push(c);
+                    }
+                });
+            });
+
+            // 3. 两两检测距离
+            const TOLERANCE = 0.02; // 容差 2cm (根据你的模型精度调整)
+            
+            newModelPoints.forEach(newPt => {
+                const pos1 = new THREE.Vector3();
+                newPt.getWorldPosition(pos1); // 获取世界坐标
+
+                otherPoints.forEach(otherPt => {
+                    // 如果对方已经被隐式连接了，跳过
+                    if (otherPt.userData.isConnected) return;
+
+                    const pos2 = new THREE.Vector3();
+                    otherPt.getWorldPosition(pos2);
+
+                    // 如果距离非常近，视为重合
+                    if (pos1.distanceTo(pos2) < TOLERANCE) {
+                        // 标记为已连接
+                        newPt.userData.isConnected = true;
+                        newPt.visible = false;
+
+                        otherPt.userData.isConnected = true;
+                        otherPt.visible = false;
+                        
+                        console.log(`自动连接了: ${newPt.userData.id} <-> ${otherPt.userData.id}`);
+                    }
+                });
+            });
+        }
+
+        function removeModel(model) {
+            // 恢复与之连接的其他模型的拼接点显示
+            // 1. 找到该模型所有的已连接点
+            const myPoints = [];
+            model.traverse(c => {
+                if (c.userData.isSnapPoint) myPoints.push(c);
+            });
+
+            // 2. 遍历场景其他模型，如果某个点和我们要删除的模型的点在同一位置(或逻辑连接)，则恢复显示
+            // 简单做法：我们只需要让所有未被真正连接的点显示出来。
+            // 但由于我们没有复杂的图数据结构，这里做一个简单的距离检测恢复，或者仅仅删除模型。
+            
+            // 为了简化 Demo v1.0，我们只删除模型。
+            // 进阶：应该检测 model.userData 里的连接记录，去把对方的 visible 设为 true。
+            // 下面尝试恢复对方的拼接点：
+            
+            myPoints.forEach(myPt => {
+                if (!myPt.visible) {
+                   // 这个点是隐藏的，说明它连接了别人。我们需要找到它连接了谁。
+                   // 获取该点的世界坐标
+                   const myWorldPos = new THREE.Vector3();
+                   myPt.getWorldPosition(myWorldPos);
+
+                   // 遍历所有其他放置模型的点
+                   placedModels.forEach(otherModel => {
+                       if (otherModel === model) return;
+                       otherModel.traverse(otherPt => {
+                           if (otherPt.userData.isSnapPoint && !otherPt.visible) {
+                               const otherWorldPos = new THREE.Vector3();
+                               otherPt.getWorldPosition(otherWorldPos);
+                               // 如果距离非常近，认为是连接在一起的，恢复它
+                               if (myWorldPos.distanceTo(otherWorldPos) < 0.01) {
+                                   otherPt.visible = true;
+                                   otherPt.userData.isConnected = false;
+                               }
+                           }
+                       });
+                   });
+                }
+            });
+
+            scene.remove(model);
+            placedModels = placedModels.filter(m => m !== model);
+            
+            // 释放资源
+            model.traverse((child) => {
+                if (child.isMesh) {
+                    child.geometry.dispose();
+                    if (child.material.map) child.material.map.dispose();
+                    child.material.dispose();
+                }
+            });
+        }
+
+        function showLoading(show) {
+            document.getElementById('loading').style.display = show ? 'block' : 'none';
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // 动画循环
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+
+            // --- 新增：呼吸灯动画 ---
+            const time = Date.now() * 0.003; // 时间因子，控制速度
+            const scale = 1 + Math.sin(time) * 0.2; // 在 0.8 ~ 1.2 倍之间缩放
+
+            // 遍历场景只对可见的拼接点做动画
+            placedModels.forEach(model => {
+                model.traverse(child => {
+                    if (child.userData.isSnapPoint && child.visible) {
+                        child.scale.set(scale, scale, scale);
+                    }
+                });
+            });
+
+            renderer.render(scene, camera);
+        }
+        
+        animate();
+    </script>
+</body>
+</html>

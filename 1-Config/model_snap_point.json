@@ -1,0 +1,64 @@
+{
+  "models": [
+    {
+      "model": "test-guizi1.glb", 
+      "name": "空柜子1",
+      "snapPoints": [
+        {
+          "id": "guizi_left",
+          "position": [0.25, 0.25, 0.25], 
+          "rotation": [0, 0, 0],
+          "connected": "guizi_right"
+        },
+        {
+          "id": "guizi_right",
+          "position": [-0.25, 0.25, 0.25],
+          "rotation": [0, 0, 0],
+          "connected": "guizi_left"
+        },
+        {
+          "id": "guizi_top",
+          "position": [0, 0.25, 0.5],
+          "rotation": [0, 0, 0],
+          "connected": "guizi_bottom"
+        },
+        {
+          "id": "guizi_bottom",
+          "position": [0, 0.25, 0],
+          "rotation": [0, 0, 0],
+          "connected": null
+        }
+      ]
+    },
+    {
+      "model": "test-guizi2.glb", 
+      "name": "空柜子2",
+      "snapPoints": [
+        {
+          "id": "guizi_left",
+          "position": [0.25, 0.25, 0.25], 
+          "rotation": [0, 0, 0],
+          "connected": "guizi_right"
+        },
+        {
+          "id": "guizi_right",
+          "position": [-0.25, 0.25, 0.25],
+          "rotation": [0, 0, 0],
+          "connected": "guizi_left"
+        },
+        {
+          "id": "guizi_top",
+          "position": [0, 0.25, 0.5],
+          "rotation": [0, 0, 0],
+          "connected": "guizi_bottom"
+        },
+        {
+          "id": "guizi_bottom",
+          "position": [0, 0.25, 0],
+          "rotation": [0, 0, 0],
+          "connected": null
+        }
+      ]
+    }
+  ]
+}
